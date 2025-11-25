@@ -1,0 +1,459 @@
+{% extends "base.html" %}
+
+{% block title %}Dashboard - SecureDrive{% endblock %}
+
+{% block content %}
+<div class="dashboard-container">
+    <div class="dashboard-header">
+        <h1>Welcome, {{ current_user.username }}!</h1>
+        <p>Manage your secure files and shares</p>
+    </div>
+    
+    <div class="dashboard-tabs">
+        <button class="tab-btn active" data-tab="upload">
+            <i class="fas fa-upload"></i> Upload File
+        </button>
+        <button class="tab-btn" data-tab="files">
+            <i class="fas fa-folder"></i> My Files
+        </button>
+        <button class="tab-btn" data-tab="share">
+            <i class="fas fa-share-alt"></i> Share File
+        </button>
+        <button class="tab-btn" data-tab="download">
+            <i class="fas fa-download"></i> Download & Verify
+        </button>
+    </div>
+    
+    <!-- Upload Tab -->
+    <div class="tab-content active" id="uploadTab">
+        <div class="upload-card">
+            <div class="upload-area" id="uploadArea">
+                <i class="fas fa-cloud-upload-alt"></i>
+                <h3>Drag & Drop or Click to Upload</h3>
+                <p>Your files will be encrypted with AES-256 and hashed with Blake3</p>
+                <input type="file" id="fileInput" style="display: none;" multiple>
+                <button class="btn btn-primary" onclick="document.getElementById('fileInput').click()">
+                    <i class="fas fa-folder-open"></i> Choose Files
+                </button>
+            </div>
+            <div id="uploadProgress" class="upload-progress"></div>
+            <div id="uploadResults" class="upload-results"></div>
+        </div>
+    </div>
+    
+    <!-- Files Tab -->
+    <div class="tab-content" id="filesTab">
+        <div class="files-header">
+            <h2>Your Files</h2>
+            <button class="btn btn-secondary" onclick="loadFiles()">
+                <i class="fas fa-sync-alt"></i> Refresh
+            </button>
+        </div>
+        <div id="filesList" class="files-list">
+            <div class="loading">Loading files...</div>
+        </div>
+    </div>
+    
+    <!-- Share Tab -->
+    <div class="tab-content" id="shareTab">
+        <div class="share-card">
+            <h2>Share File</h2>
+            <form id="shareForm" class="share-form">
+                <div class="form-group">
+                    <label for="shareFileId">
+                        <i class="fas fa-file"></i> Select File
+                    </label>
+                    <select id="shareFileId" name="file_id" required>
+                        <option value="">Choose a file...</option>
+                    </select>
+                </div>
+                
+                <div class="form-group">
+                    <label for="shareUsername">
+                        <i class="fas fa-user"></i> Share With (Username)
+                    </label>
+                    <input type="text" id="shareUsername" name="shared_with_username" required 
+                           placeholder="Enter username">
+                </div>
+                
+                <div class="form-group">
+                    <label for="shareKey">
+                        <i class="fas fa-key"></i> Encryption Key
+                    </label>
+                    <div class="key-input-group">
+                        <input type="text" id="shareKey" name="encryption_key" required 
+                               placeholder="Paste encryption key from upload" readonly>
+                        <button type="button" class="btn-icon" onclick="copyToClipboard('shareKey')">
+                            <i class="fas fa-copy"></i>
+                        </button>
+                    </div>
+                    <small>Use the encryption key provided when you uploaded the file</small>
+                </div>
+                
+                <button type="submit" class="btn btn-primary btn-block">
+                    <i class="fas fa-share-alt"></i> Share File
+                </button>
+            </form>
+            <div id="shareMessage" class="message"></div>
+        </div>
+    </div>
+    
+    <!-- Download Tab -->
+    <div class="tab-content" id="downloadTab">
+        <div class="download-card">
+            <h2>Download & Verify File</h2>
+            <form id="downloadForm" class="download-form">
+                <div class="form-group">
+                    <label for="downloadFileId">
+                        <i class="fas fa-file"></i> Select File
+                    </label>
+                    <select id="downloadFileId" name="file_id" required>
+                        <option value="">Choose a file...</option>
+                    </select>
+                </div>
+                
+                <div class="form-group">
+                    <label for="downloadKey">
+                        <i class="fas fa-key"></i> Encryption Key
+                    </label>
+                    <div class="key-input-group">
+                        <input type="text" id="downloadKey" name="encryption_key" required 
+                               placeholder="Enter encryption key">
+                        <button type="button" class="btn-icon" onclick="copyToClipboard('downloadKey')">
+                            <i class="fas fa-copy"></i>
+                        </button>
+                    </div>
+                </div>
+                
+                <div class="button-group">
+                    <button type="button" class="btn btn-primary" onclick="verifyFile()">
+                        <i class="fas fa-check-circle"></i> Verify Integrity
+                    </button>
+                    <button type="button" class="btn btn-success" onclick="downloadFile()">
+                        <i class="fas fa-download"></i> Download File
+                    </button>
+                </div>
+            </form>
+            <div id="verifyResult" class="verify-result"></div>
+            <div id="downloadMessage" class="message"></div>
+        </div>
+    </div>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+// Tab switching
+document.querySelectorAll('.tab-btn').forEach(btn => {
+    btn.addEventListener('click', () => {
+        const tabName = btn.dataset.tab;
+        
+        // Update buttons
+        document.querySelectorAll('.tab-btn').forEach(b => b.classList.remove('active'));
+        btn.classList.add('active');
+        
+        // Update content
+        document.querySelectorAll('.tab-content').forEach(c => c.classList.remove('active'));
+        document.getElementById(tabName + 'Tab').classList.add('active');
+        
+        // Load data when switching tabs
+        if (tabName === 'files') {
+            loadFiles();
+        } else if (tabName === 'share' || tabName === 'download') {
+            loadFileOptions();
+        }
+    });
+});
+
+// File upload
+let storedKeys = {}; // Store encryption keys
+
+document.getElementById('fileInput').addEventListener('change', async (e) => {
+    const files = e.target.files;
+    const progressDiv = document.getElementById('uploadProgress');
+    const resultsDiv = document.getElementById('uploadResults');
+    
+    resultsDiv.innerHTML = '';
+    progressDiv.innerHTML = '';
+    
+    for (let file of files) {
+        const formData = new FormData();
+        formData.append('file', file);
+        
+        const progressItem = document.createElement('div');
+        progressItem.className = 'progress-item';
+        progressItem.innerHTML = `
+            <div class="progress-info">
+                <span>${file.name}</span>
+                <span class="progress-text">Uploading...</span>
+            </div>
+            <div class="progress-bar">
+                <div class="progress-fill"></div>
+            </div>
+        `;
+        progressDiv.appendChild(progressItem);
+        
+        try {
+            const response = await fetch('/upload', {
+                method: 'POST',
+                body: formData
+            });
+            
+            const data = await response.json();
+            
+            if (data.success) {
+                storedKeys[data.file_id] = data.encryption_key;
+                
+                progressItem.querySelector('.progress-text').textContent = 'Uploaded!';
+                progressItem.querySelector('.progress-fill').style.width = '100%';
+                
+                const resultItem = document.createElement('div');
+                resultItem.className = 'result-item success';
+                resultItem.innerHTML = `
+                    <div class="result-header">
+                        <i class="fas fa-check-circle"></i>
+                        <strong>${file.name}</strong>
+                    </div>
+                    <div class="result-content">
+                        <p><strong>File ID:</strong> ${data.file_id}</p>
+                        <p><strong>Hash:</strong> <code>${data.file_hash.substring(0, 32)}...</code></p>
+                        <div class="key-display">
+                            <label>Encryption Key (SAVE THIS!):</label>
+                            <div class="key-input-group">
+                                <input type="text" value="${data.encryption_key}" readonly id="key-${data.file_id}">
+                                <button type="button" class="btn-icon" onclick="copyToClipboard('key-${data.file_id}')">
+                                    <i class="fas fa-copy"></i>
+                                </button>
+                            </div>
+                        </div>
+                    </div>
+                `;
+                resultsDiv.appendChild(resultItem);
+            } else {
+                progressItem.querySelector('.progress-text').textContent = 'Failed!';
+                progressItem.className = 'progress-item error';
+                
+                const resultItem = document.createElement('div');
+                resultItem.className = 'result-item error';
+                resultItem.innerHTML = `
+                    <div class="result-header">
+                        <i class="fas fa-times-circle"></i>
+                        <strong>${file.name}</strong>
+                    </div>
+                    <p>${data.message}</p>
+                `;
+                resultsDiv.appendChild(resultItem);
+            }
+        } catch (error) {
+            progressItem.querySelector('.progress-text').textContent = 'Error!';
+            progressItem.className = 'progress-item error';
+        }
+    }
+    
+    e.target.value = '';
+});
+
+// Drag and drop
+const uploadArea = document.getElementById('uploadArea');
+uploadArea.addEventListener('dragover', (e) => {
+    e.preventDefault();
+    uploadArea.classList.add('dragover');
+});
+uploadArea.addEventListener('dragleave', () => {
+    uploadArea.classList.remove('dragover');
+});
+uploadArea.addEventListener('drop', (e) => {
+    e.preventDefault();
+    uploadArea.classList.remove('dragover');
+    document.getElementById('fileInput').files = e.dataTransfer.files;
+    document.getElementById('fileInput').dispatchEvent(new Event('change'));
+});
+
+// Load files
+async function loadFiles() {
+    const filesList = document.getElementById('filesList');
+    filesList.innerHTML = '<div class="loading">Loading files...</div>';
+    
+    try {
+        const response = await fetch('/files');
+        const data = await response.json();
+        
+        if (data.success && data.files.length > 0) {
+            filesList.innerHTML = data.files.map(file => `
+                <div class="file-item ${file.type}">
+                    <div class="file-icon">
+                        <i class="fas fa-file"></i>
+                    </div>
+                    <div class="file-info">
+                        <h3>${file.filename}</h3>
+                        <p>Size: ${formatFileSize(file.size)} | Uploaded: ${new Date(file.upload_date).toLocaleDateString()}</p>
+                        ${file.type === 'shared' ? '<span class="badge badge-shared">Shared</span>' : '<span class="badge badge-own">Own</span>'}
+                    </div>
+                </div>
+            `).join('');
+        } else {
+            filesList.innerHTML = '<div class="empty-state"><i class="fas fa-folder-open"></i><p>No files yet. Upload your first file!</p></div>';
+        }
+    } catch (error) {
+        filesList.innerHTML = '<div class="error-state">Error loading files</div>';
+    }
+}
+
+// Load file options for share/download
+async function loadFileOptions() {
+    try {
+        const response = await fetch('/files');
+        const data = await response.json();
+        
+        const selectElements = ['shareFileId', 'downloadFileId'];
+        selectElements.forEach(selectId => {
+            const select = document.getElementById(selectId);
+            select.innerHTML = '<option value="">Choose a file...</option>';
+            
+            if (data.success && data.files.length > 0) {
+                data.files.forEach(file => {
+                    const option = document.createElement('option');
+                    option.value = file.id;
+                    option.textContent = `${file.filename} (${file.type === 'shared' ? 'Shared' : 'Own'})`;
+                    select.appendChild(option);
+                });
+            }
+        });
+    } catch (error) {
+        console.error('Error loading file options:', error);
+    }
+}
+
+// Share file
+document.getElementById('shareForm').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    
+    const formData = {
+        file_id: parseInt(document.getElementById('shareFileId').value),
+        shared_with_username: document.getElementById('shareUsername').value,
+        encryption_key: document.getElementById('shareKey').value
+    };
+    
+    const messageDiv = document.getElementById('shareMessage');
+    messageDiv.className = 'message';
+    messageDiv.textContent = 'Sharing file...';
+    messageDiv.style.display = 'block';
+    
+    try {
+        const response = await fetch('/share', {
+            method: 'POST',
+            headers: {
+                'Content-Type': 'application/json'
+            },
+            body: JSON.stringify(formData)
+        });
+        
+        const data = await response.json();
+        
+        if (data.success) {
+            messageDiv.className = 'message message-success';
+            messageDiv.textContent = data.message;
+            document.getElementById('shareForm').reset();
+        } else {
+            messageDiv.className = 'message message-error';
+            messageDiv.textContent = data.message;
+        }
+    } catch (error) {
+        messageDiv.className = 'message message-error';
+        messageDiv.textContent = 'An error occurred. Please try again.';
+    }
+});
+
+// Auto-fill key from stored keys
+document.getElementById('shareFileId').addEventListener('change', (e) => {
+    const fileId = parseInt(e.target.value);
+    if (storedKeys[fileId]) {
+        document.getElementById('shareKey').value = storedKeys[fileId];
+    }
+});
+
+// Verify file
+async function verifyFile() {
+    const fileId = document.getElementById('downloadFileId').value;
+    const key = document.getElementById('downloadKey').value;
+    
+    if (!fileId || !key) {
+        alert('Please select a file and enter the encryption key');
+        return;
+    }
+    
+    const resultDiv = document.getElementById('verifyResult');
+    resultDiv.innerHTML = '<div class="loading">Verifying...</div>';
+    
+    try {
+        const response = await fetch(`/verify/${fileId}`, {
+            method: 'POST',
+            headers: {
+                'Content-Type': 'application/json'
+            },
+            body: JSON.stringify({ key: key })
+        });
+        
+        const data = await response.json();
+        
+        if (data.success) {
+            resultDiv.innerHTML = `
+                <div class="verify-status ${data.is_valid ? 'valid' : 'invalid'}">
+                    <i class="fas fa-${data.is_valid ? 'check-circle' : 'times-circle'}"></i>
+                    <h3>${data.is_valid ? 'File Integrity Verified' : 'File Integrity Check Failed'}</h3>
+                    <p>${data.message}</p>
+                    <div class="hash-comparison">
+                        <div><strong>Stored Hash:</strong> <code>${data.stored_hash.substring(0, 32)}...</code></div>
+                        <div><strong>Computed Hash:</strong> <code>${data.computed_hash.substring(0, 32)}...</code></div>
+                    </div>
+                </div>
+            `;
+        } else {
+            resultDiv.innerHTML = `<div class="verify-status invalid"><p>${data.message}</p></div>`;
+        }
+    } catch (error) {
+        resultDiv.innerHTML = '<div class="verify-status invalid"><p>Verification failed</p></div>';
+    }
+}
+
+// Download file
+async function downloadFile() {
+    const fileId = document.getElementById('downloadFileId').value;
+    const key = document.getElementById('downloadKey').value;
+    
+    if (!fileId || !key) {
+        alert('Please select a file and enter the encryption key');
+        return;
+    }
+    
+    window.location.href = `/download/${fileId}?key=${encodeURIComponent(key)}`;
+}
+
+// Utility functions
+function formatFileSize(bytes) {
+    if (bytes === 0) return '0 Bytes';
+    const k = 1024;
+    const sizes = ['Bytes', 'KB', 'MB', 'GB'];
+    const i = Math.floor(Math.log(bytes) / Math.log(k));
+    return Math.round(bytes / Math.pow(k, i) * 100) / 100 + ' ' + sizes[i];
+}
+
+function copyToClipboard(inputId) {
+    const input = document.getElementById(inputId);
+    input.select();
+    document.execCommand('copy');
+    
+    // Visual feedback
+    const btn = input.nextElementSibling;
+    const originalHTML = btn.innerHTML;
+    btn.innerHTML = '<i class="fas fa-check"></i>';
+    setTimeout(() => {
+        btn.innerHTML = originalHTML;
+    }, 1000);
+}
+
+// Load files on dashboard load
+loadFiles();
+</script>
+{% endblock %}
+
